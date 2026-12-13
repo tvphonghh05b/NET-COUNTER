@@ -1,0 +1,74 @@
+name: Build InternetMonitor EXE
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      self_contained:
+        description: 'Đóng gói kèm .NET Runtime (chạy trực tiếp không cần cài .NET)'
+        type: boolean
+        default: true
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Cài đặt .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Tìm tệp dự án InternetMonitor.csproj
+        id: find_proj
+        shell: pwsh
+        run: |
+          $proj = Get-ChildItem -Filter "InternetMonitor.csproj" -Recurse | Select-Object -First 1
+          if (-not $proj) {
+            Write-Error "Không tìm thấy InternetMonitor.csproj trong kho lưu trữ."
+            exit 1
+          }
+          Write-Host "Đã tìm thấy: $($proj.FullName)"
+          "path=$($proj.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Khôi phục gói NuGet
+        run: dotnet restore "${{ steps.find_proj.outputs.path }}" -r win-x64
+
+      - name: Biên dịch tệp EXE đơn (win-x64)
+        shell: pwsh
+        run: |
+          $selfContained = "${{ inputs.self_contained }}"
+          if ([string]::IsNullOrWhiteSpace($selfContained)) { $selfContained = "true" }
+          dotnet publish "${{ steps.find_proj.outputs.path }}" `
+            -c Release `
+            -r win-x64 `
+            --self-contained $selfContained `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -o publish_out
+
+      - name: Dọn dẹp thư mục kiến trúc không dùng và kiểm tra đầu ra
+        shell: pwsh
+        run: |
+          foreach ($dir in @("publish_out/x86", "publish_out/arm64")) {
+            if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+          }
+          Get-ChildItem -Path publish_out -Recurse
+          if (-not (Test-Path "publish_out/InternetMonitor.exe")) {
+            Write-Error "Không tạo được InternetMonitor.exe"
+            exit 1
+          }
+
+      - name: Tải lên Artifact InternetMonitor-win-x64
+        uses: actions/upload-artifact@v4
+        with:
+          name: InternetMonitor-win-x64
+          path: publish_out/
+          if-no-files-found: error
